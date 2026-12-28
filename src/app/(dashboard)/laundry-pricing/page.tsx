@@ -57,6 +57,12 @@ export default function PricingPage() {
   const { data: pricingData, isLoading } = useQuery({
     queryKey: ["pricing-all"],
     queryFn: () => pricingService.list({ pageSize: 2000 }),
+    // A pricing tab left open overnight (common on shop PCs/PWAs) must not
+    // show yesterday's matrix: refresh whenever the operator comes back, and
+    // never serve a cached list on mount.
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
   });
 
   // Combined list: global + custom.
@@ -199,10 +205,17 @@ export default function PricingPage() {
       const key = `${g}-${s}`;
       const existing = map.get(key);
       // Legacy data can hold several rows for one combination. The backend
-      // prices orders with the most recently UPDATED active row, so the
+      // prices orders with the most recently UPDATED *active* row, so the
       // matrix must display that same row — otherwise the operator edits a
       // row that orders never read.
-      if (!existing || new Date(p.updatedAt).getTime() > new Date(existing.updatedAt).getTime()) {
+      if (!existing) {
+        map.set(key, p);
+        return;
+      }
+      const pActive = p.active !== false;
+      const eActive = existing.active !== false;
+      const newer = new Date(p.updatedAt).getTime() > new Date(existing.updatedAt).getTime();
+      if ((pActive && !eActive) || (pActive === eActive && newer)) {
         map.set(key, p);
       }
     });
