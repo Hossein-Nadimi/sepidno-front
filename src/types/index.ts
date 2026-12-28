@@ -248,10 +248,19 @@ export interface Cashback {
   customer: Customer | string;
   order: { orderNumber: string; finalPrice: number } | string;
   amount: number;
+  /** Redeemed portion of `amount` (partial use across orders). */
+  usedAmount?: number;
   expireDate: string;
   status: "unused" | "used" | "expired";
   usedAt?: string | null;
   createdAt: string;
+}
+
+/** One row of the active-pricing map used by the order forms. */
+export interface PricingMapItem {
+  garmentType: string;
+  serviceType: string;
+  price: number;
 }
 
 /* ------------------------------- Inventory -------------------------------- */

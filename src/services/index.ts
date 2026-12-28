@@ -25,6 +25,7 @@ import type {
   BusinessSettings,
   ActiveSubscription,
   SubscriptionPlan,
+  PricingMapItem,
 } from "@/types";
 import { buildQueryString } from "@/lib/utils";
 
@@ -182,6 +183,16 @@ export interface PricingListParams {
 export const pricingService = {
   list(params: PricingListParams = {}): Promise<PaginatedResponse<Pricing>> {
     return api.get<SuccessResponse<PaginatedResponse<Pricing>>>(`/laundry/pricing${buildQueryString(params as Record<string, unknown>)}`).then((r) => r.data.data);
+  },
+  /**
+   * Compact, pagination-free map of ACTIVE prices. Used by order forms so
+   * they always price items with the current matrix (the paginated list can
+   * truncate, and inactive rows must never leak into the order form).
+   */
+  getActiveMap(): Promise<PricingMapItem[]> {
+    return api
+      .get<SuccessResponse<{ items: PricingMapItem[] }>>("/laundry/pricing/map")
+      .then((r) => r.data.data.items);
   },
   create(payload: unknown): Promise<Pricing> {
     return api.post<SuccessResponse<Pricing>>("/laundry/pricing", payload).then((r) => r.data.data);

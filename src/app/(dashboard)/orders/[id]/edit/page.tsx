@@ -103,22 +103,22 @@ export default function EditOrderPage() {
   const { data: services } = useQuery({ queryKey: ["services"], queryFn: () => catalogService.serviceTypes.all() });
   const { data: colors } = useQuery({ queryKey: ["colors"], queryFn: () => catalogService.colors.all() });
   const { data: fabrics } = useQuery({ queryKey: ["fabrics"], queryFn: () => catalogService.fabricTypes.all() });
-  const { data: pricingData } = useQuery({
-    queryKey: ["pricing-all"],
-    queryFn: () => pricingService.list({ pageSize: 500 }),
+  const { data: pricingItems } = useQuery({
+    queryKey: ["pricing-active-map"],
+    queryFn: () => pricingService.getActiveMap(),
+    // Re-pricing an edited order must use the current matrix.
+    staleTime: 0,
+    refetchOnMount: "always",
   });
   const { data: businessSettings } = useQuery({
     queryKey: ["business-settings"],
     queryFn: () => settingsService.get(),
   });
 
-  // Price map — only include ACTIVE pricing entries.
+  // Price map — ACTIVE pricing rows only.
   const priceMap = new Map<string, number>();
-  (pricingData?.items || []).forEach((p) => {
-    if (p.active === false) return; // skip inactive pricing
-    const g = typeof p.garmentType === "object" ? p.garmentType?._id : p.garmentType;
-    const s = typeof p.serviceType === "object" ? p.serviceType?._id : p.serviceType;
-    if (g && s) priceMap.set(`${g}-${s}`, p.price);
+  (pricingItems || []).forEach((p) => {
+    priceMap.set(`${p.garmentType}-${p.serviceType}`, p.price);
   });
 
   const urgentMultiplier = businessSettings?.urgentMultiplier ?? 2;
@@ -484,6 +484,8 @@ export default function EditOrderPage() {
                 // Require at least 2 characters before filtering
                 const q = garmentSearch.trim().toLowerCase();
                 const filtered = (garments || []).filter((g: CombinedGarmentType) => {
+                  // Garments the laundry disabled must not be orderable.
+                  if (g.active === false) return false;
                   if (q.length < 2) return true; // show all when < 2 chars
                   return g.title.toLowerCase().includes(q) || (g.category || "").toLowerCase().includes(q);
                 });

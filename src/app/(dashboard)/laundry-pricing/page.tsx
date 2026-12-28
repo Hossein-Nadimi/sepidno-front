@@ -56,7 +56,7 @@ export default function PricingPage() {
   });
   const { data: pricingData, isLoading } = useQuery({
     queryKey: ["pricing-all"],
-    queryFn: () => pricingService.list({ pageSize: 500 }),
+    queryFn: () => pricingService.list({ pageSize: 2000 }),
   });
 
   // Combined list: global + custom.
@@ -195,7 +195,16 @@ export default function PricingPage() {
     (pricingData?.items || []).forEach((p) => {
       const g = typeof p.garmentType === "object" ? p.garmentType?._id : p.garmentType;
       const s = typeof p.serviceType === "object" ? p.serviceType?._id : p.serviceType;
-      if (g && s) map.set(`${g}-${s}`, p);
+      if (!g || !s) return;
+      const key = `${g}-${s}`;
+      const existing = map.get(key);
+      // Legacy data can hold several rows for one combination. The backend
+      // prices orders with the most recently UPDATED active row, so the
+      // matrix must display that same row — otherwise the operator edits a
+      // row that orders never read.
+      if (!existing || new Date(p.updatedAt).getTime() > new Date(existing.updatedAt).getTime()) {
+        map.set(key, p);
+      }
     });
     return map;
   }, [pricingData]);
@@ -228,10 +237,15 @@ export default function PricingPage() {
     onSuccess: () => {
       toast.success("قیمت ذخیره شد");
       queryClient.invalidateQueries({ queryKey: ["pricing-all"] });
+      // Order forms read the compact map — refresh it too.
+      queryClient.invalidateQueries({ queryKey: ["pricing-active-map"] });
       setEditing(null);
     },
-    onError: () => {
-      toast.error("خطا در ذخیره قیمت");
+    onError: (err: unknown) => {
+      // Surface the server's own message (e.g. "نوع لباس یافت نشد") instead
+      // of a generic toast — it is the fastest way to spot a broken reference.
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      toast.error(msg || "خطا در ذخیره قیمت");
     },
   });
 
@@ -577,6 +591,7 @@ export default function PricingPage() {
                                     pricingService.update(p!._id, { active: checked }).then(() => {
                                       toast.success(checked ? "خدمت فعال شد" : "خدمت غیرفعال شد");
                                       queryClient.invalidateQueries({ queryKey: ["pricing-all"] });
+                                      queryClient.invalidateQueries({ queryKey: ["pricing-active-map"] });
                                     }).catch(() => toast.error("خطا در تغییر وضعیت"));
                                   } else {
                                     // No pricing record yet — create one with price=0 and active=false
@@ -589,6 +604,7 @@ export default function PricingPage() {
                                     }).then(() => {
                                       toast.success(checked ? "خدمت فعال شد" : "خدمت غیرفعال شد");
                                       queryClient.invalidateQueries({ queryKey: ["pricing-all"] });
+                                      queryClient.invalidateQueries({ queryKey: ["pricing-active-map"] });
                                     }).catch(() => toast.error("خطا در تغییر وضعیت"));
                                   }
                                 }}

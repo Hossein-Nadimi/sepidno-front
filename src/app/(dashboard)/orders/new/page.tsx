@@ -8,7 +8,7 @@ import {
   ArrowRight, Loader2, Plus, Trash2, Search, Calendar, Zap,
   ShoppingCart, ChevronLeft, Settings2, UserPlus, Wallet, CheckCircle2,
 } from "lucide-react";
-import { orderService, customerService, catalogService, pricingService, settingsService, customGarmentService, type CombinedGarmentType } from "@/services";
+import { orderService, customerService, catalogService, pricingService, settingsService, customGarmentService, loyaltyService, type CombinedGarmentType } from "@/services";
 import type { GarmentType, ServiceType, Customer } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -119,13 +119,24 @@ export default function NewOrderPage() {
   const { data: services } = useQuery({ queryKey: ["services"], queryFn: () => catalogService.serviceTypes.all() });
   const { data: colors } = useQuery({ queryKey: ["colors"], queryFn: () => catalogService.colors.all() });
   const { data: fabrics } = useQuery({ queryKey: ["fabrics"], queryFn: () => catalogService.fabricTypes.all() });
-  const { data: pricingData } = useQuery({
-    queryKey: ["pricing-all"],
-    queryFn: () => pricingService.list({ pageSize: 500 }),
+  const { data: pricingItems } = useQuery({
+    queryKey: ["pricing-active-map"],
+    queryFn: () => pricingService.getActiveMap(),
+    // Order creation must always price with the matrix as it is RIGHT NOW —
+    // a cached list could silently bill yesterday's prices.
+    staleTime: 0,
+    refetchOnMount: "always",
   });
   const { data: businessSettings } = useQuery({
     queryKey: ["business-settings"],
     queryFn: () => settingsService.get(),
+  });
+  // Cashback can only be redeemed while the loyalty program is enabled.
+  const { data: loyaltySettings } = useQuery({
+    queryKey: ["loyalty-settings"],
+    queryFn: () => loyaltyService.getSettings(),
+    staleTime: 0,
+    refetchOnMount: "always",
   });
 
   // Customer search
@@ -152,15 +163,11 @@ export default function NewOrderPage() {
     }
   }, [customerResults, debouncedSearch, selectedCustomer]);
 
-  // Price map — only include ACTIVE pricing entries.
-  // If a pricing is inactive, it should NOT show as a pre-set price in
-  // the order form — the user should be prompted to enter a manual price.
+  // Price map — ACTIVE pricing rows only, straight from the pricing-map
+  // endpoint (already deduped to the row the backend would use).
   const priceMap = new Map<string, number>();
-  (pricingData?.items || []).forEach((p) => {
-    if (p.active === false) return; // skip inactive pricing
-    const g = typeof p.garmentType === "object" ? p.garmentType?._id : p.garmentType;
-    const s = typeof p.serviceType === "object" ? p.serviceType?._id : p.serviceType;
-    if (g && s) priceMap.set(`${g}-${s}`, p.price);
+  (pricingItems || []).forEach((p) => {
+    priceMap.set(`${p.garmentType}-${p.serviceType}`, p.price);
   });
 
   const urgentMultiplier = businessSettings?.urgentMultiplier ?? 2;
@@ -177,6 +184,20 @@ export default function NewOrderPage() {
     return manualPrices[svcId] || 0;
   }
 
+  /**
+   * Recompute a cart item's unit price from the CURRENT price map. Cart items
+   * remember the manual prices they were created with, but matrix prices are
+   * always re-resolved so an edited price shows up immediately — even while
+   * the pricing query is refetching in the background.
+   */
+  function resolveCartUnitPrice(item: CartItem): number {
+    return item.services.reduce((sum, svcId) => {
+      const matrix = priceMap.get(`${item.garmentType}-${svcId}`);
+      if (matrix !== undefined) return sum + matrix;
+      return sum + (item.customPrices[svcId] || 0);
+    }, 0);
+  }
+
   // Calculate current item price (sum across selected services)
   const currentUnitPrice = activeGarment
     ? selectedServices.reduce((sum, svcId) => sum + resolveServicePrice(activeGarment, svcId), 0)
@@ -187,14 +208,17 @@ export default function NewOrderPage() {
     ? (garments?.find((g: CombinedGarmentType) => g._id === activeGarment)?.isPricedPerMeter ?? false)
     : false;
 
-  // Cart totals
-  const totalPrice = cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+  // Cart totals — always recomputed from the current price map so an edited
+  // matrix price is reflected immediately (cart rows are not price snapshots).
+  const totalPrice = cart.reduce((sum, item) => sum + resolveCartUnitPrice(item) * item.quantity, 0);
   const afterDiscount = Math.max(0, totalPrice - discount);
   const beforeCashback = urgent ? Math.round(afterDiscount * urgentMultiplier) : afterDiscount;
   // Customer's available cashback balance
   const customerCashback = selectedCustomer?.currentCashbackBalance ?? 0;
+  // Cashback can only be redeemed while the loyalty program is enabled.
+  const loyaltyEnabled = loyaltySettings?.enabled ?? false;
   // Cashback to use = min(customer balance, beforeCashback) if useCashback is on
-  const cashbackToUse = useCashback ? Math.min(customerCashback, beforeCashback) : 0;
+  const cashbackToUse = useCashback && loyaltyEnabled ? Math.min(customerCashback, beforeCashback) : 0;
   const finalPrice = Math.max(0, beforeCashback - cashbackToUse);
 
   // Create customer inline
@@ -238,7 +262,7 @@ export default function NewOrderPage() {
         discount,
         notes,
         urgent,
-        useCashback,
+        useCashback: useCashback && loyaltyEnabled,
         isPaidAtRegistration,
         items: cart.map((item) => ({
           garmentType: item.garmentType,
@@ -456,7 +480,7 @@ export default function NewOrderPage() {
       return;
     }
     // Check for items with 0 price that need manual pricing
-    const needsPrice = cart.some((item) => item.unitPrice === 0 && Object.values(item.customPrices).every((v) => v === 0));
+    const needsPrice = cart.some((item) => resolveCartUnitPrice(item) === 0 && Object.values(item.customPrices).every((v) => v === 0));
     if (needsPrice) {
       toast.error("برخی آیتم‌ها قیمت ندارند. لطفاً قیمت دستی وارد کنید");
       return;
@@ -513,16 +537,27 @@ export default function NewOrderPage() {
                     }}>تغییر</Button>
                   </div>
                   {customerCashback > 0 && (
-                    <div className="flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 p-3 dark:border-emerald-900 dark:bg-emerald-950/30">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Wallet className="size-4 text-emerald-600 shrink-0" />
-                        <span className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
-                          موجودی: {formatToman(customerCashback)}
-                        </span>
-                        <HelpTip content="اعتبار کش‌بک مشتری که از سفارش‌های قبلی جمع شده. با فعال کردن سوییچ، از مبلغ نهایی کسر می‌شود." />
+                    loyaltyEnabled ? (
+                      <div className="flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 p-3 dark:border-emerald-900 dark:bg-emerald-950/30">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Wallet className="size-4 text-emerald-600 shrink-0" />
+                          <span className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
+                            موجودی: {formatToman(customerCashback)}
+                          </span>
+                          <HelpTip content="اعتبار کش‌بک مشتری که از سفارش‌های قبلی جمع شده. با فعال کردن سوییچ، از مبلغ نهایی کسر می‌شود." />
+                        </div>
+                        <Switch checked={useCashback} onCheckedChange={setUseCashback} />
                       </div>
-                      <Switch checked={useCashback} onCheckedChange={setUseCashback} />
-                    </div>
+                    ) : (
+                      <div className="flex items-center justify-between rounded-lg border border-amber-200 bg-amber-50 p-3 dark:border-amber-900 dark:bg-amber-950/30">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Wallet className="size-4 text-amber-600 shrink-0" />
+                          <span className="text-sm font-medium text-amber-700 dark:text-amber-400">
+                            موجودی کش‌بک: {formatToman(customerCashback)} — استفاده غیرفعال است
+                          </span>
+                        </div>
+                      </div>
+                    )
                   )}
                 </div>
               ) : (
@@ -663,6 +698,8 @@ export default function NewOrderPage() {
                 // Require at least 2 characters before filtering
                 const q = garmentSearch.trim().toLowerCase();
                 const filtered = (garments || []).filter((g: CombinedGarmentType) => {
+                  // Garments the laundry disabled must not be orderable.
+                  if (g.active === false) return false;
                   if (q.length < 2) return true; // show all when < 2 chars
                   return g.title.toLowerCase().includes(q) || (g.category || "").toLowerCase().includes(q);
                 });
@@ -980,7 +1017,7 @@ export default function NewOrderPage() {
                           {item.isPricedPerMeter ? "متر" : "عدد"}
                         </span>
                       </div>
-                      <span className="text-sm font-medium">{formatToman(item.unitPrice * item.quantity)}</span>
+                      <span className="text-sm font-medium">{formatToman(resolveCartUnitPrice(item) * item.quantity)}</span>
                     </div>
                   </div>
                 ))
